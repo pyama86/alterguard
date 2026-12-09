@@ -231,7 +231,7 @@ func (m *Manager) executeAlterPartsAsSmallQueries(tableName string, alterParts [
 		rowCount = 0
 	}
 
-	cleanedQuery := strings.ReplaceAll(fmt.Sprintf("ALTER TABLE %s %s", tableName, strings.Join(alterParts, ", ")), "`", "")
+	cleanedQuery := strings.ReplaceAll(fmt.Sprintf("ALTER TABLE %s %s", tableName, joinAlterParts(alterParts)), "`", "")
 	combinedQuery := fmt.Sprintf("`%s`", cleanedQuery)
 
 	if err := m.slack.NotifyStartWithQuery(taskName, tableName, combinedQuery, rowCount); err != nil {
@@ -276,7 +276,7 @@ func (m *Manager) executeLargeAlterQuery(tableName string, alterParts []string, 
 		return err
 	}
 
-	combinedAlter := strings.Join(alterParts, ", ")
+	combinedAlter := joinAlterParts(alterParts)
 	cleanedAlterQuery := strings.ReplaceAll(fmt.Sprintf("ALTER TABLE %s %s", tableName, combinedAlter), "`", "")
 	alterQuery := fmt.Sprintf("`%s`", cleanedAlterQuery)
 
@@ -481,8 +481,13 @@ func (m *Manager) extractTableName(query string) string {
 	return ""
 }
 
+// 句が行末コメントで終わっても後続の句が巻き込まれないよう改行で区切る
+func joinAlterParts(parts []string) string {
+	return strings.Join(parts, ",\n")
+}
+
 func (m *Manager) extractAlterStatement(query string) string {
-	alterTableRe := regexp.MustCompile(`(?i)ALTER\s+TABLE\s+` + "`" + `?[^` + "`" + `\s]+` + "`" + `?\s+(.+)`)
+	alterTableRe := regexp.MustCompile(`(?is)ALTER\s+TABLE\s+` + "`" + `?[^` + "`" + `\s]+` + "`" + `?\s+(.+)`)
 	if matches := alterTableRe.FindStringSubmatch(query); len(matches) > 1 {
 		return matches[1]
 	}
