@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -239,16 +240,40 @@ func loadQueriesConfig(path string) ([]string, error) {
 }
 
 func loadQueriesFromStdin() ([]string, error) {
+	return parseQueriesFromReader(os.Stdin)
+}
+
+func isTransactionControl(line string) bool {
+	switch strings.ToUpper(strings.TrimSpace(strings.TrimSuffix(line, ";"))) {
+	case "BEGIN", "COMMIT", "ROLLBACK":
+		return true
+	}
+	return false
+}
+
+func parseQueriesFromReader(r io.Reader) ([]string, error) {
 	var queries []string
 	var currentQuery strings.Builder
 
-	scanner := bufio.NewScanner(os.Stdin)
+	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
 
+		// ';' で終わるコメント行で文が区切られないよう、追記前に捨てる
+		if strings.HasPrefix(line, "--") || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		if currentQuery.Len() == 0 && isTransactionControl(line) {
+			continue
+		}
+
+		if currentQuery.Len() > 0 {
+			currentQuery.WriteString("\n")
+		}
 		currentQuery.WriteString(line)
 		if strings.HasSuffix(line, ";") {
 			query := strings.TrimSuffix(currentQuery.String(), ";")
@@ -257,8 +282,6 @@ func loadQueriesFromStdin() ([]string, error) {
 				queries = append(queries, query)
 			}
 			currentQuery.Reset()
-		} else {
-			currentQuery.WriteString(" ")
 		}
 	}
 

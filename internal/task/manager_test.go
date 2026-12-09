@@ -3,6 +3,7 @@ package task
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -1423,4 +1424,65 @@ func TestExecuteAllTasks_PreservesInputOrder(t *testing.T) {
 
 	mockDB.AssertExpectations(t)
 	mockSlack.AssertExpectations(t)
+}
+
+func newParseOnlyManager() *Manager {
+	logger := logrus.New()
+	logger.SetLevel(logrus.FatalLevel)
+	return NewManager(&MockDBClient{}, &MockPtOscExecutor{}, &MockPtArchiverExecutor{}, &MockSlackNotifier{}, logger, &config.Config{}, false)
+}
+
+func TestStdinInlineCommentThroughManager(t *testing.T) {
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	origStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = origStdin
+		_ = r.Close()
+	})
+
+	input := "ALTER TABLE users ADD COLUMN a int -- x\n, ADD COLUMN b int;\n" +
+		"CREATE TABLE `import_jobs` (\n" +
+		"  `id` bigint NOT NULL, -- @renamed from=old_id\n" +
+		"  PRIMARY KEY (`id`)\n" +
+		") ENGINE=InnoDB;\n"
+	_, err = w.WriteString(input)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	t.Setenv("DATABASE_DSN", "user:pass@tcp(localhost:3306)/test")
+	cfg, err := config.LoadConfigWithStdin("../../examples/config-common.yaml", "", true)
+	require.NoError(t, err)
+
+	manager := newParseOnlyManager()
+	queries, err := manager.parseQueries(cfg.Queries)
+	require.NoError(t, err)
+	require.Len(t, queries, 2)
+
+	assert.Equal(t, "ALTER", queries[0].QueryType)
+	assert.Equal(t, "users", queries[0].TableName)
+	assert.Equal(t, "CREATE", queries[1].QueryType)
+	assert.Equal(t, "import_jobs", queries[1].TableName)
+
+	for _, g := range manager.groupQueriesByTable(queries) {
+		if g.TableName == "users" {
+			assert.Equal(t, []string{"ADD COLUMN a int -- x\n, ADD COLUMN b int"}, g.AlterParts)
+			return
+		}
+	}
+	t.Fatal("users group not found")
+}
+
+func TestJoinAlterPartsWithInlineComment(t *testing.T) {
+	manager := newParseOnlyManager()
+	queries, err := manager.parseQueries([]string{
+		"ALTER TABLE users ADD COLUMN a int -- x",
+		"ALTER TABLE users ADD COLUMN b int",
+	})
+	require.NoError(t, err)
+
+	groups := manager.groupQueriesByTable(queries)
+	require.Len(t, groups, 1)
+	assert.Equal(t, "ADD COLUMN a int -- x,\nADD COLUMN b int", joinAlterParts(groups[0].AlterParts))
 }

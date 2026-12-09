@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -371,5 +372,85 @@ func TestBinlogReplicaDSNs(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestParseQueriesFromReader(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "multi-line CREATE TABLE with inline comments",
+			input: "CREATE TABLE `import_jobs` (\n" +
+				"  `id` bigint NOT NULL AUTO_INCREMENT,\n" +
+				"  `file_path` varchar(1024) NOT NULL COMMENT 'path -- not a comment', -- @renamed from=old_path\n" +
+				"  `status` tinyint NOT NULL,\n" +
+				"  PRIMARY KEY (`id`)\n" +
+				") ENGINE=InnoDB;\n",
+			want: []string{"CREATE TABLE `import_jobs` (\n" +
+				"`id` bigint NOT NULL AUTO_INCREMENT,\n" +
+				"`file_path` varchar(1024) NOT NULL COMMENT 'path -- not a comment', -- @renamed from=old_path\n" +
+				"`status` tinyint NOT NULL,\n" +
+				"PRIMARY KEY (`id`)\n" +
+				") ENGINE=InnoDB"},
+		},
+		{
+			name:  "ALTER with inline comment followed by comma-leading line",
+			input: "ALTER TABLE users ADD COLUMN a int -- x\n, ADD COLUMN b int;\n",
+			want:  []string{"ALTER TABLE users ADD COLUMN a int -- x\n, ADD COLUMN b int"},
+		},
+		{
+			name: "mysqldef dry-run output",
+			input: "-- dry run --\nBEGIN;\n" +
+				"ALTER TABLE `users` ADD COLUMN `age` int;\n" +
+				"COMMIT;\n" +
+				"-- Skipped: DROP TABLE `old_users`;\n",
+			want: []string{"ALTER TABLE `users` ADD COLUMN `age` int"},
+		},
+		{
+			name:  "comment lines in the middle of a statement are skipped",
+			input: "ALTER TABLE users\n  -- indented comment\n# hash comment\nADD COLUMN a int;\n",
+			want:  []string{"ALTER TABLE users\nADD COLUMN a int"},
+		},
+		{
+			name:  "multiple statements and trailing statement without semicolon",
+			input: "ALTER TABLE users ADD COLUMN a int;\nALTER TABLE orders ADD COLUMN b int;\nALTER TABLE items ADD COLUMN c int\n",
+			want: []string{
+				"ALTER TABLE users ADD COLUMN a int",
+				"ALTER TABLE orders ADD COLUMN b int",
+				"ALTER TABLE items ADD COLUMN c int",
+			},
+		},
+		{
+			name:    "comment-only input",
+			input:   "-- Nothing is modified --\n",
+			wantErr: true,
+		},
+		{
+			name:    "empty input",
+			input:   "",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseQueriesFromReader(strings.NewReader(tt.input))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
